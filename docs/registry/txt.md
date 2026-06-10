@@ -100,9 +100,17 @@ lest the registry records be orphaned and the metadata be lost.
 The prefix or suffix may contain the substring `%{record_type}`, which is replaced with
 the record type of the DNS record for which it is storing metadata.
 
-> Note: When managing TXT records (`--managed-record-types=TXT`), `%{record_type}` **must** be
-> present in `--txt-prefix` or `--txt-suffix`. Without it, external-dns cannot distinguish
-> data TXT records from ownership TXT records and will refuse to start.
+> Note: Managing TXT records (`--managed-record-types=TXT`) works with any prefix/suffix,
+> including none. For TXT ownership records, external-dns persists the owned record type inside
+> the TXT value (as `external-dns/type`) and uses it as the authoritative type when reading back,
+> so ownership association no longer depends on parsing the record name. This supersedes the
+> earlier requirement that `%{record_type}` be present in the affix.
+>
+> On upgrade, external-dns rewrites existing TXT ownership records once to add the
+> `external-dns/type` value. This is safe and self-healing — the value is deterministically
+> reconstructable from the endpoint. Old-format ownership records (without `external-dns/type`)
+> keep working via the name-based mapping until they are rewritten. Only TXT ownership records
+> are affected; ownership records for other types (A, CNAME, …) are left untouched.
 
 The prefix is specified using the `--txt-prefix` flag and the suffix is specified using
 the `--txt-suffix` flag. The two flags are mutually exclusive.

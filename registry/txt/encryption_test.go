@@ -85,7 +85,7 @@ func TestGenerateTXTGenerateTextRecordEncryptionWihDecryption(t *testing.T) {
 		},
 		{
 			record:    newEndpointWithOwnerAndLabels("foo.test-zone.example.org", "\"heritage=external-dns,external-dns/owner=owner\"", endpoint.RecordTypeTXT, "owner-1", endpoint.Labels{endpoint.OwnedRecordLabelKey: "foo.test-zone.example.org"}),
-			decrypted: "heritage=external-dns,external-dns/ownedRecord=foo.test-zone.example.org,external-dns/owner=owner-1",
+			decrypted: "heritage=external-dns,external-dns/ownedRecord=foo.test-zone.example.org,external-dns/owner=owner-1,external-dns/type=TXT",
 		},
 		{
 			record:    newEndpointWithOwnerAndLabels("bar.test-zone.example.org", "cluster-b", endpoint.RecordTypeCNAME, "owner-1", endpoint.Labels{endpoint.ResourceLabelKey: "ingress/default/foo-127"}),
@@ -175,9 +175,11 @@ func TestApplyRecordsWithEncryption(t *testing.T) {
 			// assuming single target, it should be not a plain text
 			assert.NotContains(t, r.Targets[0], "heritage=external-dns")
 		}
-		// All TXT records with new- prefix should have the encryption nonce label and be in plain text
+		// Data TXT records with new- prefix keep their own plain-text target. The encryption
+		// nonce is no longer mutated onto the source endpoint, since the ownership TXT value is
+		// serialized from a clone (so data TXT records can be managed without side effects).
 		if r.RecordType == endpoint.RecordTypeTXT && strings.HasPrefix(r.DNSName, "new-") {
-			assert.Contains(t, r.Labels, "txt-encryption-nonce")
+			assert.NotContains(t, r.Labels, "txt-encryption-nonce")
 			// assuming single target, it should be in a plain text
 			assert.Contains(t, r.Targets[0], "heritage=external-dns,external-dns/")
 		}

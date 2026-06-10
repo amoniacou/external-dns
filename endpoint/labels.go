@@ -36,6 +36,11 @@ const (
 	ResourceLabelKey = "resource"
 	// OwnedRecordLabelKey is the name of the label that identifies the record that is owned by the labeled TXT registry record
 	OwnedRecordLabelKey = "ownedRecord"
+	// OwnedRecordTypeLabelKey identifies the record type owned by the labeled TXT registry record.
+	// It is persisted in the TXT value (serialized as external-dns/type) so ownership association does
+	// not depend on parsing the record name. Currently written only for TXT records, whose name-based
+	// reverse mapping is the historically fragile case.
+	OwnedRecordTypeLabelKey = "type"
 
 	// AWSSDDescriptionLabel label responsible for storing raw owner/resource combination information in the Labels
 	// supposed to be inserted by AWS SD Provider, and parsed into OwnerLabelKey and ResourceLabelKey key by AWS SD Registry

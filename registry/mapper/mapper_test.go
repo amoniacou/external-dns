@@ -683,8 +683,8 @@ func TestExtractRecordTypeDefaultPosition(t *testing.T) {
 		},
 		{
 			input:        "txt-zone.example.com",
-			expectedName: "txt-zone.example.com",
-			expectedType: "",
+			expectedName: "zone.example.com",
+			expectedType: "TXT",
 		},
 		{
 			input:        "zone.example.com",

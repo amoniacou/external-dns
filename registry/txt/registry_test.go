@@ -90,16 +90,9 @@ func testTXTRegistryNew(t *testing.T) {
 	_, ok = r.mapper.(mapper.AffixNameMapper)
 	assert.True(t, ok)
 
-	t.Run("TXT in managedRecordTypes without record_type template is rejected", func(t *testing.T) {
-		_, err := newRegistry(p, "", "", "owner", time.Hour, "", []string{"TXT"}, []string{}, false, nil, "")
-		require.Error(t, err)
-		assert.Contains(t, err.Error(), "managing TXT records requires")
-	})
-
-	t.Run("TXT in managedRecordTypes with plain prefix is rejected", func(t *testing.T) {
+	t.Run("TXT in managedRecordTypes with plain prefix is accepted", func(t *testing.T) {
 		_, err := newRegistry(p, "txt-", "", "owner", time.Hour, "", []string{"A", "TXT"}, []string{}, false, nil, "")
-		require.Error(t, err)
-		assert.Contains(t, err.Error(), "managing TXT records requires")
+		require.NoError(t, err)
 	})
 
 	t.Run("TXT in managedRecordTypes with record_type prefix is accepted", func(t *testing.T) {
@@ -1382,12 +1375,6 @@ func testTXTRegistryMissingRecordsWithPrefix(t *testing.T) {
 		assert.True(t, testutils.SameEndpoints(records, expectedRecords))
 	})
 
-	t.Run("TXT managed without record_type template must fail", func(t *testing.T) {
-		_, err = newRegistry(p, "txt.", "", "owner", time.Hour, "wc", []string{endpoint.RecordTypeCNAME, endpoint.RecordTypeA, endpoint.RecordTypeNS, endpoint.RecordTypeTXT}, []string{}, false, nil, "")
-		require.Error(t, err)
-		assert.Contains(t, err.Error(), "managing TXT records requires")
-	})
-
 	t.Run("TXT managed with record_type template", func(t *testing.T) {
 		r, err := newRegistry(p, "%{record_type}.", "", "owner", time.Hour, "wc", []string{endpoint.RecordTypeCNAME, endpoint.RecordTypeA, endpoint.RecordTypeNS, endpoint.RecordTypeTXT}, []string{}, false, nil, "")
 		require.NoError(t, err)
@@ -2348,4 +2335,132 @@ func TestRecreateRecordAfterDeletion(t *testing.T) {
 	records, err = p.Records(ctx)
 	assert.NoError(t, err)
 	assert.True(t, testutils.SameEndpoints(records, append(desired, txtRecord...)), "Expected records after reconciliation: %v, but got: %v", append(desired, txtRecord...), records)
+}
+
+// TestTXTRegistry_OwnedRecordTypeRoundTrip verifies that the owned record type
+// persisted in the ownership TXT value (for TXT records) lets Records() associate
+// ownership to the correct (name, type), and that non-TXT records keep a lean value.
+func TestTXTRegistry_OwnedRecordTypeRoundTrip(t *testing.T) {
+	ctx := t.Context()
+	managed := []string{endpoint.RecordTypeA, endpoint.RecordTypeCNAME, endpoint.RecordTypeTXT}
+
+	tests := []struct {
+		name        string
+		recordType  string
+		target      string
+		txtName     string
+		wantTypeTag bool
+	}{
+		{"A record", endpoint.RecordTypeA, "1.2.3.4", "a-foo.test-zone.example.org", false},
+		{"CNAME record", endpoint.RecordTypeCNAME, "foo.loadbalancer.com", "cname-foo.test-zone.example.org", false},
+		{"TXT data record", endpoint.RecordTypeTXT, "\"v=spf1 include:example.com ~all\"", "txt-foo.test-zone.example.org", true},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			p := inmemory.NewInMemoryProvider()
+			require.NoError(t, p.CreateZone(testZone))
+			r, err := newRegistry(p, "", "", "owner", 0, "", managed, nil, false, nil, "")
+			require.NoError(t, err)
+
+			ep := newEndpointWithOwner("foo.test-zone.example.org", tc.target, tc.recordType, "")
+			require.NoError(t, r.ApplyChanges(ctx, &plan.Changes{Create: []*endpoint.Endpoint{ep}}))
+
+			// The ownership TXT value carries external-dns/type only for TXT records.
+			raw, err := p.Records(ctx)
+			require.NoError(t, err)
+			var ownership *endpoint.Endpoint
+			for _, e := range raw {
+				if e.DNSName == tc.txtName {
+					ownership = e
+				}
+			}
+			require.NotNil(t, ownership, "expected ownership TXT %q to be created", tc.txtName)
+			if tc.wantTypeTag {
+				assert.Contains(t, ownership.Targets[0], "external-dns/type="+endpoint.RecordTypeTXT)
+			} else {
+				assert.NotContains(t, ownership.Targets[0], "external-dns/type=")
+			}
+
+			// Records() must reverse-map ownership to the correct endpoint.
+			records, err := r.Records(ctx)
+			require.NoError(t, err)
+			var got *endpoint.Endpoint
+			for _, e := range records {
+				if e.DNSName == "foo.test-zone.example.org" && e.RecordType == tc.recordType {
+					got = e
+				}
+			}
+			require.NotNil(t, got, "Records() must return the owned endpoint")
+			assert.Equal(t, "owner", got.Labels[endpoint.OwnerLabelKey], "ownership must be associated to the correct record type")
+		})
+	}
+}
+
+// TestTXTRegistry_LegacyOwnershipWithoutType verifies that ownership TXT records
+// written by older versions (no external-dns/type in the value) still associate
+// correctly via the name-based mapping, so upgrades are non-disruptive.
+func TestTXTRegistry_LegacyOwnershipWithoutType(t *testing.T) {
+	ctx := t.Context()
+	p := inmemory.NewInMemoryProvider()
+	require.NoError(t, p.CreateZone(testZone))
+
+	// Simulate pre-upgrade state: a TXT data record plus an ownership TXT whose
+	// value has no external-dns/type label.
+	require.NoError(t, p.ApplyChanges(ctx, &plan.Changes{
+		Create: []*endpoint.Endpoint{
+			newEndpointWithOwner("foo.test-zone.example.org", "\"v=spf1 -all\"", endpoint.RecordTypeTXT, ""),
+			newEndpointWithOwner("txt-foo.test-zone.example.org", "\"heritage=external-dns,external-dns/owner=owner\"", endpoint.RecordTypeTXT, ""),
+		},
+	}))
+
+	r, err := newRegistry(p, "", "", "owner", 0, "", []string{endpoint.RecordTypeTXT}, nil, false, nil, "")
+	require.NoError(t, err)
+
+	records, err := r.Records(ctx)
+	require.NoError(t, err)
+
+	var got *endpoint.Endpoint
+	for _, e := range records {
+		if e.DNSName == "foo.test-zone.example.org" && e.RecordType == endpoint.RecordTypeTXT {
+			got = e
+		}
+	}
+	require.NotNil(t, got, "legacy data TXT record must be returned")
+	assert.Equal(t, "owner", got.Labels[endpoint.OwnerLabelKey], "legacy ownership without type label must still associate via name mapping")
+}
+
+// TestTXTRegistry_TXTDataRecordLifecycleWithTemplatePrefix exercises the real-world
+// scenario: a templated prefix, TXT among the managed types, and a TXT data record
+// that is created and then deleted - the ownership TXT must be cleaned up on delete.
+func TestTXTRegistry_TXTDataRecordLifecycleWithTemplatePrefix(t *testing.T) {
+	ctx := t.Context()
+	p := inmemory.NewInMemoryProvider()
+	require.NoError(t, p.CreateZone(testZone))
+
+	managed := []string{endpoint.RecordTypeA, endpoint.RecordTypeCNAME, endpoint.RecordTypeMX, endpoint.RecordTypeTXT}
+	r, err := newRegistry(p, "%{record_type}-e-dns.", "", "owner", 0, "", managed, nil, false, nil, "")
+	require.NoError(t, err)
+
+	dataEP := newEndpointWithOwner("spf.test-zone.example.org", "\"v=spf1 include:_spf.example.com ~all\"", endpoint.RecordTypeTXT, "")
+	require.NoError(t, r.ApplyChanges(ctx, &plan.Changes{Create: []*endpoint.Endpoint{dataEP}}))
+
+	// The data record and its ownership TXT must both exist now.
+	raw, err := p.Records(ctx)
+	require.NoError(t, err)
+	assert.Len(t, raw, 2)
+
+	// Records() associates ownership to the TXT data endpoint.
+	records, err := r.Records(ctx)
+	require.NoError(t, err)
+	require.Len(t, records, 1)
+	assert.Equal(t, endpoint.RecordTypeTXT, records[0].RecordType)
+	assert.Equal(t, "owner", records[0].Labels[endpoint.OwnerLabelKey])
+
+	// Deleting the data record must also clean up the ownership TXT.
+	require.NoError(t, r.ApplyChanges(ctx, &plan.Changes{Delete: []*endpoint.Endpoint{records[0]}}))
+
+	raw, err = p.Records(ctx)
+	require.NoError(t, err)
+	assert.Empty(t, raw, "ownership TXT must be cleaned up when the data record is deleted")
 }

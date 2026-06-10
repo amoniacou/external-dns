@@ -21,7 +21,6 @@ import (
 	b64 "encoding/base64"
 	"errors"
 	"maps"
-	"slices"
 	"strings"
 	"time"
 
@@ -151,10 +150,6 @@ func newRegistry(provider provider.Provider, txtPrefix, txtSuffix, ownerID strin
 		return nil, errors.New("txt-prefix and txt-suffix are mutual exclusive")
 	}
 
-		!strings.Contains(txtPrefix+txtSuffix, mapper.RecordTemplate) {
-		return nil, errors.New("managing TXT records requires %{record_type} in --txt-prefix or --txt-suffix")
-	}
-
 	return &TXTRegistry{
 		provider:            provider,
 		ownerID:             ownerID,
@@ -228,6 +223,11 @@ func (im *TXTRegistry) Records(ctx context.Context) ([]*endpoint.Endpoint, error
 		}
 
 		endpointName, recordType := im.mapper.ToEndpointName(record.DNSName)
+		// Prefer the record type persisted in the TXT value over the name-based mapping.
+		// Records written by older versions have no such label and fall back to the mapping.
+		if t, ok := labels[endpoint.OwnedRecordTypeLabelKey]; ok && t != "" {
+			recordType = t
+		}
 		key := endpoint.EndpointKey{
 			DNSName:       endpointName,
 			RecordType:    recordType,
@@ -325,7 +325,20 @@ func (im *TXTRegistry) generateTXTRecordWithFilter(r *endpoint.Endpoint, filter 
 		r.Labels[endpoint.OwnerLabelKey] = im.ownerID
 	}
 
-	txtNew := endpoint.NewEndpoint(im.mapper.ToTXTName(r.DNSName, recordType), endpoint.RecordTypeTXT, r.Labels.Serialize(true, im.txtEncryptEnabled, im.txtEncryptAESKey))
+	// Persist the owned record type inside the TXT value for TXT records, whose name-based
+	// reverse mapping is ambiguous. Clone the labels so the source endpoint is not mutated,
+	// preserving the invariant that the TXT value is deterministically reconstructable from
+	// the endpoint (both create and delete go through this function).
+	txtLabels := r.Labels
+	if recordType == endpoint.RecordTypeTXT {
+		txtLabels = maps.Clone(r.Labels)
+		if txtLabels == nil {
+			txtLabels = endpoint.NewLabels()
+		}
+		txtLabels[endpoint.OwnedRecordTypeLabelKey] = recordType
+	}
+
+	txtNew := endpoint.NewEndpoint(im.mapper.ToTXTName(r.DNSName, recordType), endpoint.RecordTypeTXT, txtLabels.Serialize(true, im.txtEncryptEnabled, im.txtEncryptAESKey))
 	if txtNew != nil {
 		txtNew.WithSetIdentifier(r.SetIdentifier)
 		txtNew.Labels[endpoint.OwnedRecordLabelKey] = r.DNSName
